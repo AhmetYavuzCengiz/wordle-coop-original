@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>T&#252;rk&#231;e Wordle Coop</title>
+    <link rel="icon" href="./assets/wordle-coop-mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="accent-strip" aria-hidden="true"></div>
+    <div class="app-shell">
+      <header class="topbar">
+        <a class="brand" href="./" aria-label="T&#252;rk&#231;e Wordle Coop">
+          <img src="./assets/wordle-coop-mark.svg" alt="" />
+          <span class="brand-copy">
+            <strong>T&#252;rk&#231;e Wordle</strong>
+            <small>Coop Arena</small>
+          </span>
+        </a>
+        <div class="topbar-status">
+          <div class="room-pill" id="roomPill">Oda yok</div>
+          <div class="connection-pill" id="connectionPill">Haz&#305;r</div>
+        </div>
+      </header>
+
+      <div class="server-banner" id="serverBanner" hidden>
+        <div>
+          <strong>Server ba&#287;lant&#305;s&#305; gerekli</strong>
+          <span>Oda kurmak i&#231;in terminalde <code>node server.js</code> &#231;al&#305;&#351;mal&#305;.</span>
+        </div>
+        <div class="server-actions">
+          <a id="serverLink" href="http://localhost:5173/">localhost:5173</a>
+          <button id="retryServerBtn" class="link-btn" type="button">Tekrar dene</button>
+        </div>
+      </div>
+
+      <main class="layout">
+        <section class="control-panel" aria-label="Oda i&#351;lemleri">
+          <div class="panel-heading">
+            <span class="eyebrow">Lobi</span>
+            <h1>Kelimeyi yakala</h1>
+            <p>Coop, 1v1 veya tek ba&#351;&#305;na deneme turu a&#231;.</p>
+          </div>
+
+          <div class="room-code-card">
+            <span>Aktif oda</span>
+            <strong id="roomCodeDisplay">------</strong>
+            <button id="copyRoomBtn" class="icon-btn" type="button" aria-label="Oda kodunu kopyala" disabled>
+              #
+            </button>
+          </div>
+
+          <label class="field">
+            <span>Oyuncu ad&#305;</span>
+            <input id="nameInput" maxlength="18" autocomplete="nickname" placeholder="Ad&#305;n" />
+          </label>
+
+          <div class="split-actions">
+            <button id="createRoomBtn" class="primary-btn" type="button">
+              <span class="btn-icon">+</span>
+              <span>Oda Kur</span>
+            </button>
+            <button id="leaveRoomBtn" class="ghost-btn" type="button" disabled>
+              <span class="btn-icon">x</span>
+              <span>Ayr&#305;l</span>
+            </button>
+          </div>
+
+          <button id="soloRoomBtn" class="solo-btn" type="button">
+            <span class="btn-icon">1</span>
+            <span>Solo Dene</span>
+          </button>
+
+          <button id="duelRoomBtn" class="duel-btn" type="button">
+            <span class="btn-icon">VS</span>
+            <span>1v1 Kur</span>
+          </button>
+
+          <label class="field">
+            <span>Oda kodu</span>
+            <input id="roomCodeInput" maxlength="6" autocomplete="off" placeholder="A1B2C3" />
+          </label>
+
+          <button id="joinRoomBtn" class="secondary-btn" type="button">
+            <span class="btn-icon">&#8599;</span>
+            <span>Odaya Kat&#305;l</span>
+          </button>
+
+          <div class="room-status" id="roomStatus">Oda kur veya kodla kat&#305;l.</div>
+
+          <button id="startGameBtn" class="start-btn" type="button" disabled>
+            <span class="btn-icon">&#9654;</span>
+            <span>Oyunu Ba&#351;lat</span>
+          </button>
+        </section>
+
+        <section class="game-panel" aria-label="Oyun tahtas&#305;">
+          <div class="game-header">
+            <div>
+              <span class="eyebrow">Ortak tahta</span>
+              <h2 id="gameTitle">Lobi bekleniyor</h2>
+            </div>
+            <div class="attempt-counter" id="attemptCounter">6 hak</div>
+          </div>
+
+          <div id="board" class="board" aria-label="Tahminler"></div>
+
+          <div class="guess-bar">
+            <div class="guess-preview" id="guessPreview">_____</div>
+            <button id="submitGuessBtn" class="primary-btn compact" type="button" disabled>
+              <span class="btn-icon">&#8629;</span>
+              <span>G&#246;nder</span>
+            </button>
+          </div>
+
+          <div id="keyboard" class="keyboard" aria-label="T&#252;rk&#231;e klavye"></div>
+          <div class="toast" id="toast" role="status" aria-live="polite"></div>
+        </section>
+
+        <aside class="meta-panel" aria-label="Oyuncular ve rank">
+          <div class="panel-block players-block">
+            <div class="panel-title-row">
+              <h2>Oyuncular</h2>
+              <span id="playerCount">0/4</span>
+            </div>
+            <div class="players-list" id="playersList"></div>
+          </div>
+
+          <div class="panel-block rank-block">
+            <div class="panel-title-row">
+              <h2>Rank</h2>
+              <span>Canl&#305;</span>
+            </div>
+            <div class="leaderboard" id="leaderboard"></div>
+          </div>
+
+          <div class="panel-block history-block">
+            <div class="panel-title-row">
+              <h2>Kar&#351;&#305;la&#351;ma Ge&#231;mi&#351;i</h2>
+              <span>1v1</span>
+            </div>
+            <div class="match-history" id="matchHistory"></div>
+          </div>
+        </aside>
+      </main>
+    </div>
+
+    <script src="./app.js" defer></script>
+  </body>
+</html>
