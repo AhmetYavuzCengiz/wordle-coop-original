@@ -8,6 +8,7 @@ const PUBLIC_DIR = path.join(__dirname, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, "data"));
 const LEADERBOARD_FILE = path.join(DATA_DIR, "leaderboard.json");
 const MATCH_HISTORY_FILE = path.join(DATA_DIR, "match-history.json");
+const VALID_GUESSES_FILE = path.join(__dirname, "words", "valid-guesses.txt");
 
 const RANK_VERSION = 2;
 const STARTING_RATING = 0;
@@ -157,6 +158,8 @@ const TARGET_WORDS = [
   "ZİHİN"
 ];
 
+const VALID_GUESSES = loadValidGuesses();
+
 const rooms = new Map();
 const clientsByRoom = new Map();
 const connectionCounts = new Map();
@@ -294,6 +297,28 @@ function normalizeGuess(value) {
     .toLocaleUpperCase("tr-TR");
 }
 
+function loadValidGuesses() {
+  const guesses = new Set(TARGET_WORDS);
+
+  try {
+    const lines = fs.readFileSync(VALID_GUESSES_FILE, "utf8").split(/\r?\n/);
+
+    for (const line of lines) {
+      const word = normalizeGuess(line.split("#")[0]);
+
+      if (Array.from(word).length === WORD_LENGTH && LETTER_RE.test(word)) {
+        guesses.add(word);
+      }
+    }
+  } catch (error) {
+    if (error.code !== "ENOENT") {
+      console.warn(`Tahmin sozlugu okunamadi: ${error.message}`);
+    }
+  }
+
+  return guesses;
+}
+
 function validateGuess(rawGuess) {
   const guess = normalizeGuess(rawGuess);
   const letters = Array.from(guess);
@@ -304,6 +329,10 @@ function validateGuess(rawGuess) {
 
   if (!LETTER_RE.test(guess)) {
     throw httpError(400, "Tahmin sadece Türkçe harflerden oluşmalı.");
+  }
+
+  if (!VALID_GUESSES.has(guess)) {
+    throw httpError(400, "Kelime sözlükte yok.");
   }
 
   return guess;

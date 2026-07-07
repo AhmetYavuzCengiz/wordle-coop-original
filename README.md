@@ -20,6 +20,7 @@ HTML dosyasini dogrudan `file://` ile acarsan arayuz yuklenir, ama oda kurma ve 
 - `1v1 Kur` butonu iki kisilik rekabetci mac odasi acar.
 - Ayni bilgisayarda test etmek icin ikinci oyuncuyu yeni sekmede veya baska tarayicida odaya katabilirsin.
 - Sunucu her turda gizli 5 harfli Turkce kelime secer.
+- Tahminler sozluk kontrolunden gecer; ek kabul edilecek kelimeler `words/valid-guesses.txt` dosyasina yazilir.
 - Takimin toplam 6 ortak tahmin hakki vardir.
 - Kelime bulununca veya haklar bitince rank puanlari guncellenir.
 - Oda en fazla 4 oyuncu kabul eder.
