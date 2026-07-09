@@ -450,8 +450,8 @@ function addPlayer(room, rawName, requestedPlayerId) {
     throw httpError(409, "Bu isim odada kullanılıyor.");
   }
 
-  if (room.mode === "competitive" && room.status !== "lobby") {
-    throw httpError(409, "Rekabetci mac basladiktan sonra yeni oyuncu katilamaz.");
+  if (room.status !== "lobby") {
+    throw httpError(409, "Mac basladiktan sonra yeni oyuncu katilamaz.");
   }
 
   if (room.players.size >= room.maxPlayers) {
@@ -601,6 +601,9 @@ function lobbyCountdownSeconds(room) {
 function updateLobbyCountdown(room, preferredSeconds = null) {
   if (!isMultiplayerRoom(room) || room.status !== "lobby" || room.players.size < (room.minPlayers || MIN_PLAYERS)) {
     room.countdown = null;
+    if (room.vote?.type === "start") {
+      room.vote = null;
+    }
     clearRoomTimer(room);
     return;
   }
@@ -609,6 +612,9 @@ function updateLobbyCountdown(room, preferredSeconds = null) {
   const endsAt = Date.now() + seconds * 1000;
 
   if (room.countdown?.endsAt && room.countdown.endsAt <= endsAt) {
+    if (room.vote?.type === "start") {
+      room.vote.endsAt = room.countdown.endsAt;
+    }
     return;
   }
 
@@ -616,6 +622,9 @@ function updateLobbyCountdown(room, preferredSeconds = null) {
     type: preferredSeconds === NEXT_ROUND_COUNTDOWN_SECONDS ? "nextRound" : "lobby",
     endsAt
   };
+  if (room.vote?.type === "start") {
+    room.vote.endsAt = endsAt;
+  }
 
   scheduleRoomTimer(room, endsAt, () => {
     if (room.status === "lobby" && room.players.size >= (room.minPlayers || MIN_PLAYERS)) {
@@ -743,6 +752,8 @@ function onRoomMembershipChanged(room) {
     if (room.vote?.type === "start" && allPlayersApproved(room)) {
       startGame(room);
     }
+  } else if (room.status === "finished" && room.vote?.type === "nextRound" && allPlayersApproved(room)) {
+    resolveNextRoundVote(room);
   }
 }
 
@@ -1227,12 +1238,28 @@ function leaveRoom(room, playerId) {
     return;
   }
 
-  if (room.status === "lobby") {
+  if (room.status === "lobby" || room.status === "finished") {
     room.players.delete(playerId);
   } else {
     player.online = false;
     player.lastSeenAt = Date.now();
   }
+}
+
+function publicVote(room, viewerId) {
+  if (!room.vote) {
+    return null;
+  }
+
+  pruneVote(room);
+
+  return {
+    type: room.vote.type,
+    approvals: room.vote.approvals.size,
+    total: room.players.size,
+    hasVoted: Boolean(viewerId && room.vote.approvals.has(viewerId)),
+    endsAt: room.vote.endsAt || null
+  };
 }
 
 function publicRoom(room, viewerId = null) {
@@ -1252,6 +1279,7 @@ function publicRoom(room, viewerId = null) {
     code: room.code,
     mode: room.mode || "coop",
     status: room.status,
+    viewerInRoom: !viewerId || room.players.has(viewerId),
     round: room.round,
     minPlayers: room.minPlayers || MIN_PLAYERS,
     maxPlayers: room.maxPlayers || MAX_PLAYERS,
@@ -1262,6 +1290,13 @@ function publicRoom(room, viewerId = null) {
     solverId: room.solverId,
     startedAt: room.startedAt,
     finishedAt: room.finishedAt,
+    countdown: room.countdown
+      ? {
+          type: room.countdown.type,
+          endsAt: room.countdown.endsAt
+        }
+      : null,
+    vote: publicVote(room, viewerId),
     myBoard: viewerBoard
       ? {
           guesses: viewerBoard.guesses.length,
@@ -1518,17 +1553,14 @@ async function handleApi(request, response, url) {
 
   if (action === "join") {
     const player = addPlayer(room, body.name, body.playerId);
+    onRoomMembershipChanged(room);
     broadcast(room);
     sendJson(response, 200, { playerId: player.id, room: publicRoom(room, player.id) });
     return true;
   }
 
   if (action === "start") {
-    if (!room.players.has(body.playerId)) {
-      throw httpError(403, "Oyunu sadece odadaki oyuncular başlatabilir.");
-    }
-
-    startGame(room);
+    requestRoomStart(room, body.playerId);
     broadcast(room);
     sendJson(response, 200, { room: publicRoom(room, body.playerId) });
     return true;
@@ -1543,6 +1575,7 @@ async function handleApi(request, response, url) {
 
   if (action === "leave") {
     leaveRoom(room, body.playerId);
+    onRoomMembershipChanged(room);
     broadcast(room);
     sendJson(response, 200, { ok: true });
     return true;

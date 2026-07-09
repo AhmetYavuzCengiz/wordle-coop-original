@@ -63,6 +63,7 @@ bindEvents();
 renderKeyboard();
 render();
 boot();
+window.setInterval(renderTicker, 1000);
 
 async function boot() {
   await checkServer();
@@ -374,7 +375,16 @@ function connectEvents() {
   });
 
   app.eventSource.addEventListener("state", (event) => {
-    app.room = JSON.parse(event.data);
+    const room = JSON.parse(event.data);
+
+    if (room.viewerInRoom === false) {
+      clearSession();
+      showToast("Devam oylamasina katilmadigin icin odadan cikarildin.");
+      render();
+      return;
+    }
+
+    app.room = room;
     render();
   });
 
@@ -411,18 +421,95 @@ function render() {
   renderKeyboardState();
 }
 
+function renderTicker() {
+  if (!app.room?.countdown && !app.room?.vote) {
+    return;
+  }
+
+  renderRoomControls();
+}
+
 function renderTopbar() {
   elements.roomPill.textContent = app.room ? `Oda ${app.room.code}` : "Oda yok";
   elements.roomCodeDisplay.textContent = app.room?.code || "------";
   elements.copyRoomBtn.disabled = !app.room;
 }
 
+function secondsLeft(endsAt) {
+  return Math.max(0, Math.ceil((Number(endsAt) - Date.now()) / 1000));
+}
+
+function countdownText(room) {
+  if (!room?.countdown?.endsAt) {
+    return "";
+  }
+
+  const seconds = secondsLeft(room.countdown.endsAt);
+  return `${seconds} sn`;
+}
+
+function voteText(room) {
+  if (!room?.vote) {
+    return "";
+  }
+
+  const seconds = room.vote.endsAt ? ` / ${secondsLeft(room.vote.endsAt)} sn` : "";
+  return `${room.vote.approvals}/${room.vote.total} oy${seconds}`;
+}
+
+function startButtonLabel(room) {
+  if (!room) {
+    return "Oyunu Başlat";
+  }
+
+  if (room.status === "playing") {
+    return "Tur Sürüyor";
+  }
+
+  if (room.mode === "solo") {
+    return room.status === "finished" ? "Yeni Tur" : "Oyunu Başlat";
+  }
+
+  if (room.status === "finished") {
+    return room.vote?.hasVoted ? "Devam Oyu Verildi" : "Yeni Tura Evet";
+  }
+
+  if (room.status === "lobby" && room.players.length >= room.maxPlayers) {
+    return "Başlıyor";
+  }
+
+  if (room.vote?.type === "start") {
+    return room.vote.hasVoted ? "Oy Bekleniyor" : "Evet, Başlasın";
+  }
+
+  return "Hemen Başla";
+}
+
+function canUseStartButton(room, canUseServer) {
+  if (!canUseServer || !room || room.status === "playing") {
+    return false;
+  }
+
+  if (room.mode === "solo") {
+    return room.status === "lobby" || room.status === "finished";
+  }
+
+  if (room.status === "finished") {
+    return !room.vote?.hasVoted;
+  }
+
+  if (room.status !== "lobby" || room.players.length < room.minPlayers || room.players.length >= room.maxPlayers) {
+    return false;
+  }
+
+  return !room.vote?.hasVoted;
+}
+
 function renderRoomControls() {
   const room = app.room;
   const players = room?.players || [];
   const canUseServer = app.serverReady;
-  const canStart =
-    canUseServer && room && (room.status === "lobby" || room.status === "finished") && players.length >= room.minPlayers;
+  const canStart = canUseStartButton(room, canUseServer);
 
   elements.createRoomBtn.disabled = !canUseServer || Boolean(room);
   elements.soloRoomBtn.disabled = !canUseServer || Boolean(room);
@@ -431,8 +518,7 @@ function renderRoomControls() {
   elements.joinRoomBtn.disabled = !canUseServer || Boolean(room);
   elements.leaveRoomBtn.disabled = !room;
   elements.startGameBtn.disabled = !canStart;
-  elements.startGameBtn.querySelector("span:last-child").textContent =
-    room?.status === "finished" ? "Yeni Tur" : room?.status === "playing" ? "Tur S\u00fcr\u00fcyor" : "Oyunu Ba\u015flat";
+  elements.startGameBtn.querySelector("span:last-child").textContent = startButtonLabel(room);
   elements.playerCount.textContent = `${players.length}/${room?.maxPlayers || 4}`;
 
   if (!canUseServer) {
@@ -445,7 +531,7 @@ function renderRoomControls() {
   }
 
   if (!room) {
-    elements.roomStatus.textContent = "Coop oda kur, 1v1 kur, kodla katil veya solo dene.";
+    elements.roomStatus.textContent = "Coop oda kur, rekabetci kur, 1v1 kur, kodla katil veya solo dene.";
     elements.gameModeEyebrow.textContent = "Ortak tahta";
     elements.gameTitle.textContent = "Lobi bekleniyor";
     elements.attemptCounter.textContent = "6 hak";
@@ -455,6 +541,8 @@ function renderRoomControls() {
 
   if (room.status === "lobby") {
     const missing = Math.max(0, room.minPlayers - players.length);
+    const countdown = countdownText(room);
+    const startVote = room.vote?.type === "start" ? ` Hemen baslama oyu: ${voteText(room)}.` : "";
     elements.gameModeEyebrow.textContent =
       room.mode === "competitive" ? "Kisisel tahtalar" : room.mode === "solo" ? "Solo tahta" : room.mode === "duel" ? "1v1 tahta" : "Ortak tahta";
     elements.roomStatus.textContent =
@@ -462,14 +550,20 @@ function renderRoomControls() {
         ? "Solo oda hazir. Turu baslatabilirsin."
         : room.mode === "competitive" && missing > 0
         ? "Rekabetci oda acik. Baslamak icin en az 2 oyuncu gerekli."
+        : room.mode === "competitive" && countdown
+        ? `Rekabetci mac ${countdown} sonra baslayacak.${startVote}`
         : room.mode === "competitive"
         ? "Rekabetci oda hazir. Herkes kendi tahtasinda oynar."
         : room.mode === "duel" && missing > 0
         ? "1v1 odasi acik. Rakip bekleniyor."
+        : room.mode === "duel" && countdown
+        ? `1v1 mac ${countdown} sonra baslayacak.${startVote}`
         : room.mode === "duel"
         ? "Rakip geldi. 1v1 maci baslatabilirsin."
         : missing > 0
         ? `Oda a\u00e7\u0131k. Ba\u015flamak i\u00e7in ${missing} oyuncu daha gerekli.`
+        : countdown
+        ? `Oda hazir. Tur ${countdown} sonra otomatik baslayacak.${startVote}`
         : "Oda haz\u0131r. Turu ba\u015flatabilirsin.";
     elements.gameTitle.textContent =
       room.mode === "solo"
@@ -504,20 +598,21 @@ function renderRoomControls() {
 
   if (room.status === "finished") {
     const solvedBy = room.players.find((player) => player.id === room.solverId)?.name;
+    const nextVote = room.vote?.type === "nextRound" ? ` Yeni tur oylamasi: ${voteText(room)}. Evet verenler devam eder.` : "";
     elements.gameModeEyebrow.textContent =
       room.mode === "competitive" ? "Siralama" : room.mode === "solo" ? "Solo tahta" : room.mode === "duel" ? "1v1 tahta" : "Ortak tahta";
     elements.roomStatus.textContent =
       room.mode === "competitive" && room.outcome === "ranked"
-        ? `Rekabetci mac bitti. Birinci ${solvedBy || "oyuncu"}. Kelime: ${room.targetWord}.`
+        ? `Rekabetci mac bitti. Birinci ${solvedBy || "oyuncu"}. Kelime: ${room.targetWord}.${nextVote}`
         : room.mode === "competitive"
-        ? `Kimse bulamadi. Kelime: ${room.targetWord}.`
+        ? `Kimse bulamadi. Kelime: ${room.targetWord}.${nextVote}`
         : room.mode === "duel" && room.outcome === "won"
-        ? `${solvedBy} kazandi. Kelime: ${room.targetWord}.`
+        ? `${solvedBy} kazandi. Kelime: ${room.targetWord}.${nextVote}`
         : room.mode === "duel"
-        ? `Berabere. Kelime: ${room.targetWord}.`
+        ? `Berabere. Kelime: ${room.targetWord}.${nextVote}`
         : room.outcome === "won"
-        ? `Kelime bulundu: ${room.targetWord}. Son dokunu\u015f ${solvedBy || "tak\u0131mdan"} geldi.`
-        : `Haklar bitti. Kelime: ${room.targetWord}.`;
+        ? `Kelime bulundu: ${room.targetWord}. Son dokunu\u015f ${solvedBy || "tak\u0131mdan"} geldi.${nextVote}`
+        : `Haklar bitti. Kelime: ${room.targetWord}.${nextVote}`;
     elements.gameTitle.textContent =
       room.mode === "competitive" && room.outcome === "ranked"
         ? "Rekabetci Bitti"
@@ -532,7 +627,13 @@ function renderRoomControls() {
         : "Tur bitti";
   }
 
-  elements.attemptCounter.textContent = `${room.attemptsLeft}/${room.maxAttempts} hak`;
+  if (room.status !== "playing" && room.vote) {
+    elements.attemptCounter.textContent = voteText(room);
+  } else if (room.status !== "playing" && room.countdown) {
+    elements.attemptCounter.textContent = countdownText(room);
+  } else {
+    elements.attemptCounter.textContent = `${room.attemptsLeft}/${room.maxAttempts} hak`;
+  }
   elements.submitGuessBtn.disabled = !canPlay() || app.currentGuess.length !== WORD_LENGTH;
 }
 
