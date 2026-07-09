@@ -19,6 +19,19 @@ const MAX_PLAYERS = 4;
 const MAX_ATTEMPTS = 6;
 const WORD_LENGTH = 5;
 const MATCH_HISTORY_LIMIT = 50;
+const TARGET_REPEAT_RECOVERY_ROUNDS = 12;
+const TARGET_REPEAT_MIN_WEIGHT = 0.06;
+const TARGET_HISTORY_LIMIT = TARGET_REPEAT_RECOVERY_ROUNDS;
+const LOBBY_COUNTDOWN_SECONDS = 30;
+const LOBBY_JOIN_BONUS_SECONDS = 10;
+const FULL_LOBBY_COUNTDOWN_SECONDS = 3;
+const NEXT_ROUND_VOTE_SECONDS = 20;
+const NEXT_ROUND_COUNTDOWN_SECONDS = 3;
+const COMPETITIVE_WIN_SLOTS = {
+  2: 1,
+  3: 2,
+  4: 2
+};
 const LETTER_RE = /^[ABCÇDEFGĞHIİJKLMNOÖPRSŞTUÜVYZ]+$/u;
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -163,6 +176,7 @@ const VALID_GUESSES = loadValidGuesses();
 const rooms = new Map();
 const clientsByRoom = new Map();
 const connectionCounts = new Map();
+const roomTimers = new Map();
 let leaderboard = loadLeaderboard();
 let matchHistory = loadMatchHistory();
 
@@ -372,7 +386,8 @@ function scoreGuess(guess, target) {
 function createRoom(name, options = {}) {
   const isSolo = options.mode === "solo" || options.solo === true;
   const isDuel = options.mode === "duel" || options.mode === "1v1";
-  const mode = isSolo ? "solo" : isDuel ? "duel" : "coop";
+  const isCompetitive = options.mode === "competitive" || options.mode === "arena";
+  const mode = isSolo ? "solo" : isDuel ? "duel" : isCompetitive ? "competitive" : "coop";
   const code = uniqueRoomCode();
   const room = {
     code,
@@ -382,7 +397,11 @@ function createRoom(name, options = {}) {
     status: "lobby",
     players: new Map(),
     guesses: [],
+    playerBoards: new Map(),
+    countdown: null,
+    vote: null,
     targetWord: null,
+    targetHistory: [],
     outcome: null,
     solverId: null,
     round: 0,
@@ -431,6 +450,10 @@ function addPlayer(room, rawName, requestedPlayerId) {
     throw httpError(409, "Bu isim odada kullanılıyor.");
   }
 
+  if (room.mode === "competitive" && room.status !== "lobby") {
+    throw httpError(409, "Rekabetci mac basladiktan sonra yeni oyuncu katilamaz.");
+  }
+
   if (room.players.size >= room.maxPlayers) {
     throw httpError(409, `Bu oda dolu. En fazla ${room.maxPlayers} oyuncu girebilir.`);
   }
@@ -458,37 +481,397 @@ function startGame(room) {
     throw httpError(409, `Oyunu başlatmak için en az ${minPlayers} oyuncu gerekir.`);
   }
 
-  const previousTarget = room.targetWord;
-  let target = randomTargetWord();
-
-  if (TARGET_WORDS.length > 1) {
-    while (target === previousTarget) {
-      target = randomTargetWord();
-    }
-  }
+  clearRoomTimer(room);
+  const target = randomTargetWord(room);
 
   room.status = "playing";
   room.guesses = [];
+  room.playerBoards = room.mode === "competitive" ? createCompetitiveBoards(room) : new Map();
+  room.countdown = null;
+  room.vote = null;
   room.targetWord = target;
   room.outcome = null;
   room.solverId = null;
   room.startedAt = Date.now();
   room.finishedAt = null;
   room.round += 1;
+  rememberTargetWord(room, target);
 
   for (const player of room.players.values()) {
     player.lastDelta = null;
   }
 }
 
-function randomTargetWord() {
+function randomTargetWord(room = null) {
   const fixedTarget = normalizeGuess(process.env.FIXED_TARGET_WORD || "");
 
   if (TARGET_WORDS.includes(fixedTarget)) {
     return fixedTarget;
   }
 
-  return TARGET_WORDS[Math.floor(Math.random() * TARGET_WORDS.length)];
+  const previousTarget = room?.targetWord || null;
+  const history = Array.isArray(room?.targetHistory) ? room.targetHistory : [];
+  const weightedWords = TARGET_WORDS
+    .map((word) => ({
+      word,
+      weight: targetWordWeight(word, history, previousTarget)
+    }))
+    .filter((entry) => entry.weight > 0);
+
+  const pool = weightedWords.length > 0 ? weightedWords : TARGET_WORDS.map((word) => ({ word, weight: 1 }));
+  const totalWeight = pool.reduce((total, entry) => total + entry.weight, 0);
+  let cursor = Math.random() * totalWeight;
+
+  for (const entry of pool) {
+    cursor -= entry.weight;
+
+    if (cursor <= 0) {
+      return entry.word;
+    }
+  }
+
+  return pool[pool.length - 1].word;
+}
+
+function targetWordWeight(word, history, previousTarget) {
+  if (TARGET_WORDS.length > 1 && word === previousTarget) {
+    return 0;
+  }
+
+  const lastIndex = history.lastIndexOf(word);
+
+  if (lastIndex === -1) {
+    return 1;
+  }
+
+  const roundsSinceLastSeen = history.length - lastIndex;
+
+  if (roundsSinceLastSeen >= TARGET_REPEAT_RECOVERY_ROUNDS) {
+    return 1;
+  }
+
+  const recovery = roundsSinceLastSeen / TARGET_REPEAT_RECOVERY_ROUNDS;
+  return TARGET_REPEAT_MIN_WEIGHT + (1 - TARGET_REPEAT_MIN_WEIGHT) * recovery * recovery;
+}
+
+function rememberTargetWord(room, target) {
+  if (!Array.isArray(room.targetHistory)) {
+    room.targetHistory = [];
+  }
+
+  room.targetHistory.push(target);
+  room.targetHistory = room.targetHistory.slice(-TARGET_HISTORY_LIMIT);
+}
+
+function clearRoomTimer(room) {
+  const timer = roomTimers.get(room.code);
+
+  if (timer) {
+    clearTimeout(timer);
+    roomTimers.delete(room.code);
+  }
+}
+
+function scheduleRoomTimer(room, endsAt, callback) {
+  clearRoomTimer(room);
+  const delay = Math.max(0, endsAt - Date.now());
+  const timer = setTimeout(() => {
+    roomTimers.delete(room.code);
+    callback();
+  }, delay);
+  roomTimers.set(room.code, timer);
+}
+
+function isMultiplayerRoom(room) {
+  return room.mode !== "solo";
+}
+
+function lobbyCountdownSeconds(room) {
+  if (room.players.size >= room.maxPlayers) {
+    return FULL_LOBBY_COUNTDOWN_SECONDS;
+  }
+
+  const extraPlayers = Math.max(0, room.players.size - (room.minPlayers || MIN_PLAYERS));
+  return Math.max(
+    FULL_LOBBY_COUNTDOWN_SECONDS,
+    LOBBY_COUNTDOWN_SECONDS - extraPlayers * LOBBY_JOIN_BONUS_SECONDS
+  );
+}
+
+function updateLobbyCountdown(room, preferredSeconds = null) {
+  if (!isMultiplayerRoom(room) || room.status !== "lobby" || room.players.size < (room.minPlayers || MIN_PLAYERS)) {
+    room.countdown = null;
+    clearRoomTimer(room);
+    return;
+  }
+
+  const seconds = preferredSeconds || lobbyCountdownSeconds(room);
+  const endsAt = Date.now() + seconds * 1000;
+
+  if (room.countdown?.endsAt && room.countdown.endsAt <= endsAt) {
+    return;
+  }
+
+  room.countdown = {
+    type: preferredSeconds === NEXT_ROUND_COUNTDOWN_SECONDS ? "nextRound" : "lobby",
+    endsAt
+  };
+
+  scheduleRoomTimer(room, endsAt, () => {
+    if (room.status === "lobby" && room.players.size >= (room.minPlayers || MIN_PLAYERS)) {
+      startGame(room);
+      broadcast(room);
+    }
+  });
+}
+
+function pruneVote(room) {
+  if (!room.vote) {
+    return;
+  }
+
+  for (const playerId of Array.from(room.vote.approvals)) {
+    if (!room.players.has(playerId)) {
+      room.vote.approvals.delete(playerId);
+    }
+  }
+}
+
+function currentVoteApprovals(room) {
+  if (!room.vote) {
+    return 0;
+  }
+
+  pruneVote(room);
+  return room.vote.approvals.size;
+}
+
+function allPlayersApproved(room) {
+  return room.players.size > 0 && currentVoteApprovals(room) >= room.players.size;
+}
+
+function openStartVote(room, playerId) {
+  if (!room.vote || room.vote.type !== "start") {
+    room.vote = {
+      type: "start",
+      approvals: new Set(),
+      requestedAt: Date.now(),
+      endsAt: room.countdown?.endsAt || null
+    };
+  }
+
+  room.vote.approvals.add(playerId);
+
+  if (allPlayersApproved(room)) {
+    startGame(room);
+  }
+}
+
+function openNextRoundVote(room) {
+  if (!isMultiplayerRoom(room)) {
+    return;
+  }
+
+  const endsAt = Date.now() + NEXT_ROUND_VOTE_SECONDS * 1000;
+  room.countdown = null;
+  room.vote = {
+    type: "nextRound",
+    approvals: new Set(),
+    requestedAt: Date.now(),
+    endsAt
+  };
+
+  scheduleRoomTimer(room, endsAt, () => {
+    resolveNextRoundVote(room);
+    broadcast(room);
+  });
+}
+
+function approveNextRoundVote(room, playerId) {
+  if (!room.vote || room.vote.type !== "nextRound") {
+    openNextRoundVote(room);
+  }
+
+  room.vote.approvals.add(playerId);
+
+  if (allPlayersApproved(room)) {
+    resolveNextRoundVote(room);
+  }
+}
+
+function resetRoomToLobby(room) {
+  room.status = "lobby";
+  room.guesses = [];
+  room.playerBoards = new Map();
+  room.targetWord = null;
+  room.outcome = null;
+  room.solverId = null;
+  room.startedAt = null;
+  room.finishedAt = null;
+}
+
+function resolveNextRoundVote(room) {
+  if (!room.vote || room.vote.type !== "nextRound") {
+    return;
+  }
+
+  clearRoomTimer(room);
+  const approvals = new Set(room.vote.approvals);
+
+  for (const playerId of Array.from(room.players.keys())) {
+    if (!approvals.has(playerId)) {
+      room.players.delete(playerId);
+    }
+  }
+
+  room.vote = null;
+  resetRoomToLobby(room);
+
+  if (room.players.size >= (room.minPlayers || MIN_PLAYERS)) {
+    updateLobbyCountdown(room, NEXT_ROUND_COUNTDOWN_SECONDS);
+  } else {
+    updateLobbyCountdown(room);
+  }
+}
+
+function createCompetitiveBoards(room) {
+  const boards = new Map();
+
+  for (const player of room.players.values()) {
+    boards.set(player.id, {
+      playerId: player.id,
+      guesses: [],
+      solvedAt: null,
+      solvedOrder: null,
+      finished: false,
+      exhausted: false,
+      finishedAt: null
+    });
+  }
+
+  return boards;
+}
+
+function competitiveBoard(room, playerId) {
+  if (!(room.playerBoards instanceof Map)) {
+    room.playerBoards = new Map();
+  }
+
+  if (!room.playerBoards.has(playerId)) {
+    room.playerBoards.set(playerId, {
+      playerId,
+      guesses: [],
+      solvedAt: null,
+      solvedOrder: null,
+      finished: false,
+      exhausted: false,
+      finishedAt: null
+    });
+  }
+
+  return room.playerBoards.get(playerId);
+}
+
+function submitCompetitiveGuess(room, player, rawGuess) {
+  const board = competitiveBoard(room, player.id);
+
+  if (board.finished) {
+    throw httpError(409, "Bu turdaki tahtan tamamlandi.");
+  }
+
+  if (board.guesses.length >= MAX_ATTEMPTS) {
+    throw httpError(409, "Tahmin hakkin kalmadi.");
+  }
+
+  const word = validateGuess(rawGuess);
+  const tiles = scoreGuess(word, room.targetWord);
+  const guess = {
+    id: crypto.randomUUID(),
+    playerId: player.id,
+    playerName: player.name,
+    word,
+    tiles,
+    createdAt: Date.now()
+  };
+
+  board.guesses.push(guess);
+  room.guesses.push(guess);
+  player.lastSeenAt = Date.now();
+
+  if (word === room.targetWord) {
+    board.solvedOrder = competitiveSolvedCount(room);
+    board.solvedAt = guess.createdAt;
+    board.finished = true;
+    board.finishedAt = guess.createdAt;
+  } else if (board.guesses.length >= MAX_ATTEMPTS) {
+    board.exhausted = true;
+    board.finished = true;
+    board.finishedAt = guess.createdAt;
+  }
+
+  if (competitiveRoundComplete(room)) {
+    finishGame(room, "ranked", null);
+  }
+
+  return guess;
+}
+
+function competitiveSolvedCount(room) {
+  return Array.from(room.playerBoards.values()).filter((board) => board.solvedAt).length + 1;
+}
+
+function competitiveRoundComplete(room) {
+  return Array.from(room.players.keys()).every((playerId) => competitiveBoard(room, playerId).finished);
+}
+
+function boardProgress(board) {
+  return board.guesses.reduce((best, guess) => {
+    const score = guess.tiles.reduce((total, tile) => {
+      if (tile.status === "correct") {
+        return total + 2;
+      }
+
+      if (tile.status === "present") {
+        return total + 1;
+      }
+
+      return total;
+    }, 0);
+
+    return Math.max(best, score);
+  }, 0);
+}
+
+function competitiveStandings(room) {
+  return Array.from(room.players.values())
+    .map((player) => {
+      const board = competitiveBoard(room, player.id);
+      return {
+        player,
+        playerId: player.id,
+        name: player.name,
+        solved: Boolean(board.solvedAt),
+        solvedAt: board.solvedAt,
+        solvedOrder: board.solvedOrder,
+        exhausted: board.exhausted,
+        finished: board.finished,
+        finishedAt: board.finishedAt,
+        attempts: board.guesses.length,
+        progress: boardProgress(board)
+      };
+    })
+    .sort((a, b) => {
+      if (a.solved !== b.solved) {
+        return a.solved ? -1 : 1;
+      }
+
+      if (a.solved && b.solved) {
+        return a.attempts - b.attempts || a.solvedAt - b.solvedAt || a.name.localeCompare(b.name, "tr");
+      }
+
+      return b.progress - a.progress || b.attempts - a.attempts || (a.finishedAt || 0) - (b.finishedAt || 0) || a.name.localeCompare(b.name, "tr");
+    })
+    .map((entry, index) => ({ ...entry, place: index + 1 }));
 }
 
 function submitGuess(room, playerId, rawGuess) {
@@ -500,6 +883,10 @@ function submitGuess(room, playerId, rawGuess) {
 
   if (!player) {
     throw httpError(403, "Bu odada oyuncu olarak görünmüyorsun.");
+  }
+
+  if (room.mode === "competitive") {
+    return submitCompetitiveGuess(room, player, rawGuess);
   }
 
   if (room.guesses.length >= MAX_ATTEMPTS) {
@@ -633,6 +1020,103 @@ function finishDuelGame(room, outcome, solverId) {
   saveLeaderboard();
 }
 
+function competitivePointDelta(playerRating, opponentAverage, direction) {
+  const difference = direction > 0 ? opponentAverage - playerRating : playerRating - opponentAverage;
+  const delta = 10 + Math.round(difference / 35);
+  return Math.max(4, Math.min(24, delta));
+}
+
+function averageRating(entries) {
+  if (entries.length === 0) {
+    return STARTING_RATING;
+  }
+
+  const total = entries.reduce((sum, entry) => sum + ensureProfile(entry.name).rating, 0);
+  return total / entries.length;
+}
+
+function finishCompetitiveGame(room) {
+  const standings = competitiveStandings(room);
+  const solvedCount = standings.filter((entry) => entry.solved).length;
+
+  if (solvedCount === 0) {
+    room.outcome = "draw";
+
+    for (const entry of standings) {
+      const profile = ensureProfile(entry.name);
+      profile.games += 1;
+      profile.lastDelta = 0;
+      profile.lastPlayedAt = Date.now();
+      entry.player.lastDelta = 0;
+    }
+
+    recordMatch({
+      mode: "competitive",
+      roomCode: room.code,
+      word: room.targetWord,
+      outcome: "draw",
+      players: standings.map((entry) => ({
+        name: entry.name,
+        place: entry.place,
+        attempts: entry.attempts,
+        before: ensureProfile(entry.name).rating,
+        after: ensureProfile(entry.name).rating,
+        delta: 0
+      }))
+    });
+    saveLeaderboard();
+    return;
+  }
+
+  room.outcome = "ranked";
+  room.solverId = standings[0]?.playerId || null;
+
+  const winnerSlots = COMPETITIVE_WIN_SLOTS[standings.length] || 1;
+  const winners = standings.slice(0, winnerSlots);
+  const losers = standings.slice(winnerSlots);
+  const winnerAverage = averageRating(winners);
+  const loserAverage = averageRating(losers);
+  const historyPlayers = [];
+
+  for (const entry of standings) {
+    const profile = ensureProfile(entry.name);
+    const before = profile.rating;
+    const isWinner = winners.some((winner) => winner.playerId === entry.playerId);
+    const delta = isWinner
+      ? competitivePointDelta(before, loserAverage, 1)
+      : -competitivePointDelta(before, winnerAverage, -1);
+    const appliedDelta = applyRatingDelta(profile, delta);
+
+    profile.games += 1;
+    profile.wins += isWinner ? 1 : 0;
+    profile.solves += entry.solved ? 1 : 0;
+    profile.lastDelta = appliedDelta;
+    profile.lastPlayedAt = Date.now();
+    entry.player.lastDelta = appliedDelta;
+
+    historyPlayers.push({
+      name: entry.name,
+      place: entry.place,
+      solved: entry.solved,
+      attempts: entry.attempts,
+      before,
+      after: profile.rating,
+      delta: appliedDelta
+    });
+  }
+
+  recordMatch({
+    mode: "competitive",
+    roomCode: room.code,
+    word: room.targetWord,
+    outcome: "ranked",
+    winners: historyPlayers.filter((entry) => entry.delta > 0),
+    losers: historyPlayers.filter((entry) => entry.delta < 0),
+    players: historyPlayers
+  });
+  saveLeaderboard();
+}
+
 function finishGame(room, outcome, solverId) {
   room.status = "finished";
   room.outcome = outcome;
@@ -641,6 +1125,11 @@ function finishGame(room, outcome, solverId) {
 
   if (room.mode === "duel") {
     finishDuelGame(room, outcome, solverId);
+    return;
+  }
+
+  if (room.mode === "competitive") {
+    finishCompetitiveGame(room);
     return;
   }
 
@@ -696,8 +1185,14 @@ function leaveRoom(room, playerId) {
   }
 }
 
-function publicRoom(room) {
+function publicRoom(room, viewerId = null) {
   const guessesByPlayer = new Map();
+  const isCompetitive = room.mode === "competitive";
+  const standings = isCompetitive ? competitiveStandings(room) : [];
+  const standingsByPlayer = new Map(standings.map((entry) => [entry.playerId, entry]));
+  const viewerBoard = isCompetitive && viewerId ? competitiveBoard(room, viewerId) : null;
+  const publicGuesses = isCompetitive ? viewerBoard?.guesses || [] : room.guesses;
+  const attemptsUsed = isCompetitive ? publicGuesses.length : room.guesses.length;
 
   for (const guess of room.guesses) {
     guessesByPlayer.set(guess.playerId, (guessesByPlayer.get(guess.playerId) || 0) + 1);
@@ -711,14 +1206,24 @@ function publicRoom(room) {
     minPlayers: room.minPlayers || MIN_PLAYERS,
     maxPlayers: room.maxPlayers || MAX_PLAYERS,
     maxAttempts: MAX_ATTEMPTS,
-    attemptsLeft: MAX_ATTEMPTS - room.guesses.length,
+    attemptsLeft: Math.max(0, MAX_ATTEMPTS - attemptsUsed),
     targetWord: room.status === "finished" ? room.targetWord : null,
     outcome: room.outcome,
     solverId: room.solverId,
     startedAt: room.startedAt,
     finishedAt: room.finishedAt,
+    myBoard: viewerBoard
+      ? {
+          guesses: viewerBoard.guesses.length,
+          solved: Boolean(viewerBoard.solvedAt),
+          solvedOrder: viewerBoard.solvedOrder,
+          finished: viewerBoard.finished,
+          exhausted: viewerBoard.exhausted
+        }
+      : null,
     players: Array.from(room.players.values()).map((player) => {
       const profile = ensureProfile(player.name);
+      const standing = standingsByPlayer.get(player.id);
 
       return {
         id: player.id,
@@ -726,11 +1231,22 @@ function publicRoom(room) {
         online: player.online,
         rating: profile.rating,
         rank: rankTitle(profile.rating),
-        guesses: guessesByPlayer.get(player.id) || 0,
-        lastDelta: player.lastDelta
+        guesses: isCompetitive ? standing?.attempts || 0 : guessesByPlayer.get(player.id) || 0,
+        lastDelta: player.lastDelta,
+        board: isCompetitive && standing
+          ? {
+              place: standing.place,
+              solved: standing.solved,
+              solvedOrder: standing.solvedOrder,
+              finished: standing.finished,
+              exhausted: standing.exhausted,
+              attempts: standing.attempts,
+              progress: standing.progress
+            }
+          : null
       };
     }),
-    guesses: room.guesses.map((guess) => ({
+    guesses: publicGuesses.map((guess) => ({
       id: guess.id,
       playerId: guess.playerId,
       playerName: guess.playerName,
@@ -795,10 +1311,8 @@ function broadcast(room) {
     return;
   }
 
-  const payload = publicRoom(room);
-
   for (const response of clients) {
-    writeEvent(response, "state", payload);
+    writeEvent(response, "state", publicRoom(room, response.playerId));
   }
 }
 
@@ -825,6 +1339,7 @@ function openEvents(request, response, url) {
     "X-Accel-Buffering": "no"
   });
   response.write(": connected\n\n");
+  response.playerId = playerId;
 
   if (!clientsByRoom.has(room.code)) {
     clientsByRoom.set(room.code, new Set());
@@ -840,7 +1355,7 @@ function openEvents(request, response, url) {
     broadcast(room);
   }
 
-  writeEvent(response, "state", publicRoom(room));
+  writeEvent(response, "state", publicRoom(room, playerId));
 
   request.on("close", () => {
     const clients = clientsByRoom.get(room.code);
@@ -924,7 +1439,7 @@ async function handleApi(request, response, url) {
     const body = await readJson(request);
     const { room, player } = createRoom(body.name, { mode: body.mode, solo: body.solo });
     broadcast(room);
-    sendJson(response, 201, { playerId: player.id, room: publicRoom(room) });
+    sendJson(response, 201, { playerId: player.id, room: publicRoom(room, player.id) });
     return true;
   }
 
@@ -941,7 +1456,7 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === "GET" && parts.length === 3) {
-    sendJson(response, 200, { room: publicRoom(room) });
+    sendJson(response, 200, { room: publicRoom(room, url.searchParams.get("player")) });
     return true;
   }
 
@@ -954,7 +1469,7 @@ async function handleApi(request, response, url) {
   if (action === "join") {
     const player = addPlayer(room, body.name, body.playerId);
     broadcast(room);
-    sendJson(response, 200, { playerId: player.id, room: publicRoom(room) });
+    sendJson(response, 200, { playerId: player.id, room: publicRoom(room, player.id) });
     return true;
   }
 
@@ -965,14 +1480,14 @@ async function handleApi(request, response, url) {
 
     startGame(room);
     broadcast(room);
-    sendJson(response, 200, { room: publicRoom(room) });
+    sendJson(response, 200, { room: publicRoom(room, body.playerId) });
     return true;
   }
 
   if (action === "guess") {
     submitGuess(room, body.playerId, body.guess);
     broadcast(room);
-    sendJson(response, 200, { room: publicRoom(room) });
+    sendJson(response, 200, { room: publicRoom(room, body.playerId) });
     return true;
   }
 
