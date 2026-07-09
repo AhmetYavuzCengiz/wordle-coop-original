@@ -699,6 +699,57 @@ code {
   line-height: 1.45;
 }
 
+.vote-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgba(18, 24, 38, 0.38);
+  backdrop-filter: blur(8px);
+}
+
+.vote-overlay[hidden] {
+  display: none;
+}
+
+.vote-dialog {
+  width: min(100%, 420px);
+  border: 1px solid rgba(215, 223, 235, 0.95);
+  border-radius: 8px;
+  padding: 20px;
+  background: var(--surface-solid);
+  box-shadow: var(--shadow);
+}
+
+.vote-dialog h2 {
+  margin: 0;
+  font-size: 1.35rem;
+  letter-spacing: 0;
+}
+
+.vote-dialog p {
+  margin: 10px 0 0;
+  color: var(--muted);
+  line-height: 1.45;
+  font-weight: 720;
+}
+
+.vote-meta {
+  margin-top: 14px;
+  border: 1px solid #bcd3ff;
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #eef5ff;
+  color: #234c9f;
+  font-weight: 950;
+}
+
+.vote-dialog .start-btn {
+  margin-top: 14px;
+}
+
 @media (max-width: 1160px) {
   .layout {
     grid-template-columns: 320px 1fr;

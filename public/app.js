@@ -37,6 +37,12 @@ const elements = {
   submitGuessBtn: document.querySelector("#submitGuessBtn"),
   keyboard: document.querySelector("#keyboard"),
   toast: document.querySelector("#toast"),
+  voteOverlay: document.querySelector("#voteOverlay"),
+  voteEyebrow: document.querySelector("#voteEyebrow"),
+  voteTitle: document.querySelector("#voteTitle"),
+  voteDescription: document.querySelector("#voteDescription"),
+  voteMeta: document.querySelector("#voteMeta"),
+  voteActionBtn: document.querySelector("#voteActionBtn"),
   playersList: document.querySelector("#playersList"),
   playerCount: document.querySelector("#playerCount"),
   leaderboard: document.querySelector("#leaderboard"),
@@ -80,6 +86,7 @@ function bindEvents() {
   elements.joinRoomBtn.addEventListener("click", () => joinRoom());
   elements.leaveRoomBtn.addEventListener("click", leaveRoom);
   elements.startGameBtn.addEventListener("click", startGame);
+  elements.voteActionBtn.addEventListener("click", startGame);
   elements.submitGuessBtn.addEventListener("click", submitGuess);
   elements.retryServerBtn.addEventListener("click", checkServer);
   elements.copyRoomBtn.addEventListener("click", copyRoomCode);
@@ -419,6 +426,7 @@ function render() {
   renderMatchHistory();
   renderGuessPreview();
   renderKeyboardState();
+  renderVoteOverlay();
 }
 
 function renderTicker() {
@@ -427,6 +435,7 @@ function renderTicker() {
   }
 
   renderRoomControls();
+  renderVoteOverlay();
 }
 
 function renderTopbar() {
@@ -455,6 +464,27 @@ function voteText(room) {
 
   const seconds = room.vote.endsAt ? ` / ${secondsLeft(room.vote.endsAt)} sn` : "";
   return `${room.vote.approvals}/${room.vote.total} oy${seconds}`;
+}
+
+function renderVoteOverlay() {
+  const room = app.room;
+  const vote = room?.vote;
+
+  if (!vote) {
+    elements.voteOverlay.hidden = true;
+    return;
+  }
+
+  const isNextRound = vote.type === "nextRound";
+  elements.voteOverlay.hidden = false;
+  elements.voteEyebrow.textContent = isNextRound ? "Yeni tur" : "Hemen basla";
+  elements.voteTitle.textContent = isNextRound ? "Yeni tura gecilsin mi?" : "Tur hemen baslasin mi?";
+  elements.voteDescription.textContent = isNextRound
+    ? "Evet verenler sonraki turda kalir. Oy vermeyenler sure bitince lobiden cikarilir."
+    : "Herkes evet derse geri sayim beklenmeden tur baslar.";
+  elements.voteMeta.textContent = voteText(room);
+  elements.voteActionBtn.disabled = vote.hasVoted || !canUseStartButton(room, app.serverReady);
+  elements.voteActionBtn.querySelector("span:last-child").textContent = vote.hasVoted ? "Oy Verildi" : "Evet";
 }
 
 function startButtonLabel(room) {
@@ -928,7 +958,7 @@ function canPlay() {
     return false;
   }
 
-  if (app.room.mode === "competitive") {
+  if (app.room.mode !== "coop") {
     return Boolean(app.room.myBoard && !app.room.myBoard.finished && app.room.myBoard.guesses < app.room.maxAttempts);
   }
 

@@ -486,7 +486,7 @@ function startGame(room) {
 
   room.status = "playing";
   room.guesses = [];
-  room.playerBoards = room.mode === "competitive" ? createCompetitiveBoards(room) : new Map();
+  room.playerBoards = usesPersonalBoards(room) ? createCompetitiveBoards(room) : new Map();
   room.countdown = null;
   room.vote = null;
   room.targetWord = target;
@@ -584,6 +584,10 @@ function scheduleRoomTimer(room, endsAt, callback) {
 
 function isMultiplayerRoom(room) {
   return room.mode !== "solo";
+}
+
+function usesPersonalBoards(room) {
+  return room.mode !== "coop";
 }
 
 function lobbyCountdownSeconds(room) {
@@ -842,6 +846,11 @@ function submitCompetitiveGuess(room, player, rawGuess) {
   }
 
   const word = validateGuess(rawGuess);
+
+  if (board.guesses.some((guess) => guess.word === word)) {
+    throw httpError(409, "Bu kelime zaten denendi.");
+  }
+
   const tiles = scoreGuess(word, room.targetWord);
   const guess = {
     id: crypto.randomUUID(),
@@ -869,6 +878,56 @@ function submitCompetitiveGuess(room, player, rawGuess) {
 
   if (competitiveRoundComplete(room)) {
     finishGame(room, "ranked", null);
+  }
+
+  return guess;
+}
+
+function submitPersonalGuess(room, player, rawGuess) {
+  const board = competitiveBoard(room, player.id);
+
+  if (board.finished) {
+    throw httpError(409, "Bu turdaki tahtan tamamlandi.");
+  }
+
+  if (board.guesses.length >= MAX_ATTEMPTS) {
+    throw httpError(409, "Tahmin hakkin kalmadi.");
+  }
+
+  const word = validateGuess(rawGuess);
+
+  if (board.guesses.some((guess) => guess.word === word)) {
+    throw httpError(409, "Bu kelime zaten denendi.");
+  }
+
+  const tiles = scoreGuess(word, room.targetWord);
+  const guess = {
+    id: crypto.randomUUID(),
+    playerId: player.id,
+    playerName: player.name,
+    word,
+    tiles,
+    createdAt: Date.now()
+  };
+
+  board.guesses.push(guess);
+  room.guesses.push(guess);
+  player.lastSeenAt = Date.now();
+
+  if (word === room.targetWord) {
+    board.solvedOrder = competitiveSolvedCount(room);
+    board.solvedAt = guess.createdAt;
+    board.finished = true;
+    board.finishedAt = guess.createdAt;
+    finishGame(room, "won", player.id);
+  } else if (board.guesses.length >= MAX_ATTEMPTS) {
+    board.exhausted = true;
+    board.finished = true;
+    board.finishedAt = guess.createdAt;
+
+    if (room.mode === "solo" || competitiveRoundComplete(room)) {
+      finishGame(room, "lost", null);
+    }
   }
 
   return guess;
@@ -947,11 +1006,20 @@ function submitGuess(room, playerId, rawGuess) {
     return submitCompetitiveGuess(room, player, rawGuess);
   }
 
+  if (usesPersonalBoards(room)) {
+    return submitPersonalGuess(room, player, rawGuess);
+  }
+
   if (room.guesses.length >= MAX_ATTEMPTS) {
     throw httpError(409, "Tahmin hakkı kalmadı.");
   }
 
   const word = validateGuess(rawGuess);
+
+  if (room.guesses.some((guess) => guess.word === word)) {
+    throw httpError(409, "Bu kelime zaten denendi.");
+  }
+
   const tiles = scoreGuess(word, room.targetWord);
   const guess = {
     id: crypto.randomUUID(),
@@ -1002,7 +1070,9 @@ function recordMatch(entry) {
 
 function finishDuelGame(room, outcome, solverId) {
   const players = Array.from(room.players.values());
-  const attemptsUsed = room.guesses.length;
+  const attemptsUsed = solverId
+    ? competitiveBoard(room, solverId).guesses.length
+    : Math.max(0, ...players.map((player) => competitiveBoard(room, player.id).guesses.length));
 
   if (outcome === "won" && solverId && players.length === DUEL_PLAYERS) {
     const winner = players.find((player) => player.id === solverId);
@@ -1265,11 +1335,13 @@ function publicVote(room, viewerId) {
 function publicRoom(room, viewerId = null) {
   const guessesByPlayer = new Map();
   const isCompetitive = room.mode === "competitive";
+  const isPersonal = usesPersonalBoards(room);
+  const viewerIsPlayer = Boolean(viewerId && room.players.has(viewerId));
   const standings = isCompetitive ? competitiveStandings(room) : [];
   const standingsByPlayer = new Map(standings.map((entry) => [entry.playerId, entry]));
-  const viewerBoard = isCompetitive && viewerId ? competitiveBoard(room, viewerId) : null;
-  const publicGuesses = isCompetitive ? viewerBoard?.guesses || [] : room.guesses;
-  const attemptsUsed = isCompetitive ? publicGuesses.length : room.guesses.length;
+  const viewerBoard = isPersonal && viewerIsPlayer ? competitiveBoard(room, viewerId) : null;
+  const publicGuesses = isPersonal ? viewerBoard?.guesses || [] : room.guesses;
+  const attemptsUsed = isPersonal ? publicGuesses.length : room.guesses.length;
 
   for (const guess of room.guesses) {
     guessesByPlayer.set(guess.playerId, (guessesByPlayer.get(guess.playerId) || 0) + 1);
@@ -1279,7 +1351,7 @@ function publicRoom(room, viewerId = null) {
     code: room.code,
     mode: room.mode || "coop",
     status: room.status,
-    viewerInRoom: !viewerId || room.players.has(viewerId),
+    viewerInRoom: !viewerId || viewerIsPlayer,
     round: room.round,
     minPlayers: room.minPlayers || MIN_PLAYERS,
     maxPlayers: room.maxPlayers || MAX_PLAYERS,
@@ -1316,7 +1388,7 @@ function publicRoom(room, viewerId = null) {
         online: player.online,
         rating: profile.rating,
         rank: rankTitle(profile.rating),
-        guesses: isCompetitive ? standing?.attempts || 0 : guessesByPlayer.get(player.id) || 0,
+        guesses: isPersonal ? competitiveBoard(room, player.id).guesses.length : guessesByPlayer.get(player.id) || 0,
         lastDelta: player.lastDelta,
         board: isCompetitive && standing
           ? {
