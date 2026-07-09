@@ -734,6 +734,53 @@ function resolveNextRoundVote(room) {
   }
 }
 
+function onRoomMembershipChanged(room) {
+  pruneVote(room);
+
+  if (room.status === "lobby") {
+    updateLobbyCountdown(room);
+
+    if (room.vote?.type === "start" && allPlayersApproved(room)) {
+      startGame(room);
+    }
+  }
+}
+
+function requestRoomStart(room, playerId) {
+  if (!room.players.has(playerId)) {
+    throw httpError(403, "Oyunu sadece odadaki oyuncular baslatabilir.");
+  }
+
+  if (room.status === "playing") {
+    throw httpError(409, "Tur zaten suruyor.");
+  }
+
+  if (room.mode === "solo") {
+    startGame(room);
+    return;
+  }
+
+  if (room.status === "finished") {
+    approveNextRoundVote(room, playerId);
+    return;
+  }
+
+  if (room.status !== "lobby") {
+    throw httpError(409, "Bu oda su an baslatilamaz.");
+  }
+
+  if (room.players.size < (room.minPlayers || MIN_PLAYERS)) {
+    throw httpError(409, `Baslamak icin en az ${room.minPlayers || MIN_PLAYERS} oyuncu gerekir.`);
+  }
+
+  if (room.players.size >= room.maxPlayers) {
+    updateLobbyCountdown(room, FULL_LOBBY_COUNTDOWN_SECONDS);
+    return;
+  }
+
+  openStartVote(room, playerId);
+}
+
 function createCompetitiveBoards(room) {
   const boards = new Map();
 
@@ -1125,11 +1172,13 @@ function finishGame(room, outcome, solverId) {
 
   if (room.mode === "duel") {
     finishDuelGame(room, outcome, solverId);
+    openNextRoundVote(room);
     return;
   }
 
   if (room.mode === "competitive") {
     finishCompetitiveGame(room);
+    openNextRoundVote(room);
     return;
   }
 
@@ -1168,6 +1217,7 @@ function finishGame(room, outcome, solverId) {
   }
 
   saveLeaderboard();
+  openNextRoundVote(room);
 }
 
 function leaveRoom(room, playerId) {

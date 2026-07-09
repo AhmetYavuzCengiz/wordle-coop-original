@@ -77,6 +77,11 @@
             <span>1v1 Kur</span>
           </button>
 
+          <button id="competitiveRoomBtn" class="competitive-btn" type="button">
+            <span class="btn-icon">#</span>
+            <span>Rekabetçi Kur</span>
+          </button>
+
           <label class="field">
             <span>Oda kodu</span>
             <input id="roomCodeInput" maxlength="6" autocomplete="off" placeholder="A1B2C3" />
@@ -98,7 +103,7 @@
         <section class="game-panel" aria-label="Oyun tahtas&#305;">
           <div class="game-header">
             <div>
-              <span class="eyebrow">Ortak tahta</span>
+              <span class="eyebrow" id="gameModeEyebrow">Ortak tahta</span>
               <h2 id="gameTitle">Lobi bekleniyor</h2>
             </div>
             <div class="attempt-counter" id="attemptCounter">6 hak</div>
@@ -138,7 +143,7 @@
           <div class="panel-block history-block">
             <div class="panel-title-row">
               <h2>Kar&#351;&#305;la&#351;ma Ge&#231;mi&#351;i</h2>
-              <span>1v1</span>
+              <span>T&#252;m modlar</span>
             </div>
             <div class="match-history" id="matchHistory"></div>
           </div>

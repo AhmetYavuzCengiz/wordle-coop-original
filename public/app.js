@@ -24,10 +24,12 @@ const elements = {
   createRoomBtn: document.querySelector("#createRoomBtn"),
   soloRoomBtn: document.querySelector("#soloRoomBtn"),
   duelRoomBtn: document.querySelector("#duelRoomBtn"),
+  competitiveRoomBtn: document.querySelector("#competitiveRoomBtn"),
   joinRoomBtn: document.querySelector("#joinRoomBtn"),
   leaveRoomBtn: document.querySelector("#leaveRoomBtn"),
   startGameBtn: document.querySelector("#startGameBtn"),
   roomStatus: document.querySelector("#roomStatus"),
+  gameModeEyebrow: document.querySelector("#gameModeEyebrow"),
   gameTitle: document.querySelector("#gameTitle"),
   attemptCounter: document.querySelector("#attemptCounter"),
   board: document.querySelector("#board"),
@@ -73,6 +75,7 @@ function bindEvents() {
   elements.createRoomBtn.addEventListener("click", createRoom);
   elements.soloRoomBtn.addEventListener("click", createSoloRoom);
   elements.duelRoomBtn.addEventListener("click", createDuelRoom);
+  elements.competitiveRoomBtn.addEventListener("click", createCompetitiveRoom);
   elements.joinRoomBtn.addEventListener("click", () => joinRoom());
   elements.leaveRoomBtn.addEventListener("click", leaveRoom);
   elements.startGameBtn.addEventListener("click", startGame);
@@ -218,6 +221,26 @@ async function createDuelRoom() {
     const payload = await postJson("/api/rooms", { name, mode: "duel" });
     enterRoom(payload);
     showToast("1v1 odasi kuruldu. Kodu rakibinle paylas.");
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    setBusy(false);
+    renderRoomControls();
+  }
+}
+
+async function createCompetitiveRoom() {
+  const name = readName();
+
+  if (!name || !(await ensureServerReady())) {
+    return;
+  }
+
+  try {
+    setBusy(true);
+    const payload = await postJson("/api/rooms", { name, mode: "competitive" });
+    enterRoom(payload);
+    showToast("Rekabetci oda kuruldu. 2-4 oyuncu kendi tahtasinda yarisir.");
   } catch (error) {
     showToast(error.message);
   } finally {
@@ -404,6 +427,7 @@ function renderRoomControls() {
   elements.createRoomBtn.disabled = !canUseServer || Boolean(room);
   elements.soloRoomBtn.disabled = !canUseServer || Boolean(room);
   elements.duelRoomBtn.disabled = !canUseServer || Boolean(room);
+  elements.competitiveRoomBtn.disabled = !canUseServer || Boolean(room);
   elements.joinRoomBtn.disabled = !canUseServer || Boolean(room);
   elements.leaveRoomBtn.disabled = !room;
   elements.startGameBtn.disabled = !canStart;
@@ -413,6 +437,7 @@ function renderRoomControls() {
 
   if (!canUseServer) {
     elements.roomStatus.textContent = "Terminalde node server.js \u00e7al\u0131\u015ft\u0131r, sonra tekrar dene.";
+    elements.gameModeEyebrow.textContent = "Ortak tahta";
     elements.gameTitle.textContent = "Server bekleniyor";
     elements.attemptCounter.textContent = "6 hak";
     elements.submitGuessBtn.disabled = true;
@@ -421,6 +446,7 @@ function renderRoomControls() {
 
   if (!room) {
     elements.roomStatus.textContent = "Coop oda kur, 1v1 kur, kodla katil veya solo dene.";
+    elements.gameModeEyebrow.textContent = "Ortak tahta";
     elements.gameTitle.textContent = "Lobi bekleniyor";
     elements.attemptCounter.textContent = "6 hak";
     elements.submitGuessBtn.disabled = true;
@@ -429,9 +455,15 @@ function renderRoomControls() {
 
   if (room.status === "lobby") {
     const missing = Math.max(0, room.minPlayers - players.length);
+    elements.gameModeEyebrow.textContent =
+      room.mode === "competitive" ? "Kisisel tahtalar" : room.mode === "solo" ? "Solo tahta" : room.mode === "duel" ? "1v1 tahta" : "Ortak tahta";
     elements.roomStatus.textContent =
       room.mode === "solo"
         ? "Solo oda hazir. Turu baslatabilirsin."
+        : room.mode === "competitive" && missing > 0
+        ? "Rekabetci oda acik. Baslamak icin en az 2 oyuncu gerekli."
+        : room.mode === "competitive"
+        ? "Rekabetci oda hazir. Herkes kendi tahtasinda oynar."
         : room.mode === "duel" && missing > 0
         ? "1v1 odasi acik. Rakip bekleniyor."
         : room.mode === "duel"
@@ -440,24 +472,46 @@ function renderRoomControls() {
         ? `Oda a\u00e7\u0131k. Ba\u015flamak i\u00e7in ${missing} oyuncu daha gerekli.`
         : "Oda haz\u0131r. Turu ba\u015flatabilirsin.";
     elements.gameTitle.textContent =
-      room.mode === "solo" ? "Solo Lobi" : room.mode === "duel" ? `1v1 Lobi: ${players.length}/2` : `Lobi: ${players.length}/${room.maxPlayers}`;
+      room.mode === "solo"
+        ? "Solo Lobi"
+        : room.mode === "competitive"
+        ? `Rekabetci Lobi: ${players.length}/${room.maxPlayers}`
+        : room.mode === "duel"
+        ? `1v1 Lobi: ${players.length}/2`
+        : `Lobi: ${players.length}/${room.maxPlayers}`;
   }
 
   if (room.status === "playing") {
+    elements.gameModeEyebrow.textContent =
+      room.mode === "competitive" ? "Kendi tahtan" : room.mode === "solo" ? "Solo tahta" : room.mode === "duel" ? "1v1 tahta" : "Ortak tahta";
     elements.roomStatus.textContent =
       room.mode === "solo"
         ? "Solo deneme aktif. 6 hakkin var."
+        : room.mode === "competitive"
+        ? "Rekabetci mac aktif. Herkes kendi tahtasinda ayni kelimeyi ariyor."
         : room.mode === "duel"
         ? "1v1 mac aktif. Kelimeyi ilk bulan kazanir."
         : "Tahminler ortak tahtaya i\u015flenir.";
     elements.gameTitle.textContent =
-      room.mode === "solo" ? `Solo Tur ${room.round}` : room.mode === "duel" ? `1v1 Mac ${room.round}` : `Tur ${room.round}`;
+      room.mode === "solo"
+        ? `Solo Tur ${room.round}`
+        : room.mode === "competitive"
+        ? `Rekabetci Mac ${room.round}`
+        : room.mode === "duel"
+        ? `1v1 Mac ${room.round}`
+        : `Tur ${room.round}`;
   }
 
   if (room.status === "finished") {
     const solvedBy = room.players.find((player) => player.id === room.solverId)?.name;
+    elements.gameModeEyebrow.textContent =
+      room.mode === "competitive" ? "Siralama" : room.mode === "solo" ? "Solo tahta" : room.mode === "duel" ? "1v1 tahta" : "Ortak tahta";
     elements.roomStatus.textContent =
-      room.mode === "duel" && room.outcome === "won"
+      room.mode === "competitive" && room.outcome === "ranked"
+        ? `Rekabetci mac bitti. Birinci ${solvedBy || "oyuncu"}. Kelime: ${room.targetWord}.`
+        : room.mode === "competitive"
+        ? `Kimse bulamadi. Kelime: ${room.targetWord}.`
+        : room.mode === "duel" && room.outcome === "won"
         ? `${solvedBy} kazandi. Kelime: ${room.targetWord}.`
         : room.mode === "duel"
         ? `Berabere. Kelime: ${room.targetWord}.`
@@ -465,7 +519,11 @@ function renderRoomControls() {
         ? `Kelime bulundu: ${room.targetWord}. Son dokunu\u015f ${solvedBy || "tak\u0131mdan"} geldi.`
         : `Haklar bitti. Kelime: ${room.targetWord}.`;
     elements.gameTitle.textContent =
-      room.mode === "duel" && room.outcome === "won"
+      room.mode === "competitive" && room.outcome === "ranked"
+        ? "Rekabetci Bitti"
+        : room.mode === "competitive"
+        ? "Rekabetci Berabere"
+        : room.mode === "duel" && room.outcome === "won"
         ? "1v1 Bitti"
         : room.mode === "duel"
         ? "1v1 Berabere"
@@ -480,12 +538,13 @@ function renderRoomControls() {
 
 function renderBoard() {
   elements.board.replaceChildren();
+  const guesses = currentGuesses();
 
   for (let rowIndex = 0; rowIndex < 6; rowIndex += 1) {
     const row = document.createElement("div");
     row.className = "board-row";
 
-    const guess = app.room?.guesses[rowIndex];
+    const guess = guesses[rowIndex];
 
     for (let tileIndex = 0; tileIndex < WORD_LENGTH; tileIndex += 1) {
       const tile = document.createElement("div");
@@ -494,7 +553,7 @@ function renderBoard() {
       if (guess) {
         tile.textContent = guess.tiles[tileIndex].letter;
         tile.classList.add(guess.tiles[tileIndex].status);
-      } else if (app.room?.status === "playing" && rowIndex === app.room.guesses.length) {
+      } else if (canPlay() && rowIndex === guesses.length) {
         const letter = app.currentGuess[tileIndex] || "";
         tile.textContent = letter;
 
@@ -533,13 +592,27 @@ function renderPlayers() {
     name.textContent = player.name;
     const rank = document.createElement("div");
     rank.className = "player-rank";
-    rank.textContent = `${player.rank} / ${player.rating} puan / ${player.guesses} tahmin`;
+    if (app.room?.mode === "competitive" && player.board) {
+      const boardLabel = player.board.solved
+        ? `#${player.board.place} / ${player.board.attempts} tahmin`
+        : player.board.finished
+        ? `bitirdi / ${player.board.attempts} tahmin`
+        : `${player.board.attempts}/${app.room.maxAttempts} tahmin`;
+      rank.textContent = `${player.rank} / ${player.rating} puan / ${boardLabel}`;
+    } else {
+      rank.textContent = `${player.rank} / ${player.rating} puan / ${player.guesses} tahmin`;
+    }
     text.append(name, rank);
 
     const badge = document.createElement("div");
     badge.className = "score-badge";
 
-    if (player.lastDelta === null || player.lastDelta === undefined) {
+    if (app.room?.mode === "competitive" && app.room.status === "playing" && player.board?.finished) {
+      badge.textContent = player.board.solved ? `#${player.board.place}` : "Bitti";
+      if (!player.board.solved) {
+        badge.classList.add("negative");
+      }
+    } else if (player.lastDelta === null || player.lastDelta === undefined) {
       badge.textContent = "0";
     } else {
       badge.textContent = player.lastDelta > 0 ? `+${player.lastDelta}` : `${player.lastDelta}`;
@@ -595,7 +668,7 @@ function renderMatchHistory() {
   const entries = app.room?.matchHistory || app.matchHistory || [];
 
   if (entries.length === 0) {
-    elements.matchHistory.append(emptyState("1v1 mac bitince burada gorunecek."));
+    elements.matchHistory.append(emptyState("Rankli mac bitince burada gorunecek."));
     return;
   }
 
@@ -609,7 +682,12 @@ function renderMatchHistory() {
     const meta = document.createElement("div");
     meta.className = "history-meta";
 
-    if (entry.outcome === "won") {
+    if (entry.mode === "competitive") {
+      const winners = entry.winners || [];
+      const names = winners.length > 0 ? winners.map((player) => player.name).join(" / ") : "Berabere";
+      title.textContent = `Rekabetci: ${names}`;
+      meta.textContent = `${entry.word} / ${entry.players?.length || 0} oyuncu`;
+    } else if (entry.outcome === "won") {
       title.textContent = `${entry.winner.name} > ${entry.loser.name}`;
       meta.textContent = `${entry.word} / ${entry.attempts} tahmin`;
     } else {
@@ -621,7 +699,13 @@ function renderMatchHistory() {
     const deltas = document.createElement("div");
     deltas.className = "history-delta";
 
-    if (entry.outcome === "won") {
+    if (entry.mode === "competitive") {
+      const positive = (entry.players || []).filter((player) => player.delta > 0).length;
+      const negative = (entry.players || []).filter((player) => player.delta < 0).length;
+      const summary = document.createElement("span");
+      summary.textContent = `+${positive} / -${negative}`;
+      deltas.append(summary);
+    } else if (entry.outcome === "won") {
       const winnerDelta = document.createElement("span");
       winnerDelta.textContent = `+${entry.winner.delta}`;
       const loserDelta = document.createElement("span");
@@ -687,7 +771,7 @@ function keyboardStates() {
   const priority = { absent: 1, present: 2, correct: 3 };
   const states = new Map();
 
-  for (const guess of app.room?.guesses || []) {
+  for (const guess of currentGuesses()) {
     for (const tile of guess.tiles) {
       const current = states.get(tile.letter);
 
@@ -734,8 +818,20 @@ function removeLetter() {
   renderGuessPreview();
 }
 
+function currentGuesses() {
+  return app.room?.guesses || [];
+}
+
 function canPlay() {
-  return Boolean(app.room && app.playerId && app.room.status === "playing");
+  if (!app.room || !app.playerId || app.room.status !== "playing") {
+    return false;
+  }
+
+  if (app.room.mode === "competitive") {
+    return Boolean(app.room.myBoard && !app.room.myBoard.finished && app.room.myBoard.guesses < app.room.maxAttempts);
+  }
+
+  return true;
 }
 
 function readName() {
@@ -797,6 +893,7 @@ function setBusy(isBusy) {
   elements.createRoomBtn.disabled = isBusy || !app.serverReady;
   elements.soloRoomBtn.disabled = isBusy || !app.serverReady;
   elements.duelRoomBtn.disabled = isBusy || !app.serverReady;
+  elements.competitiveRoomBtn.disabled = isBusy || !app.serverReady;
   elements.joinRoomBtn.disabled = isBusy || !app.serverReady;
   elements.startGameBtn.disabled = isBusy || elements.startGameBtn.disabled;
 }
